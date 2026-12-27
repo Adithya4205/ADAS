@@ -2,6 +2,10 @@
 
 A local driver-monitoring prototype built with Python, OpenCV, dlib and Streamlit. It tracks facial landmarks across frames to distinguish a brief blink from sustained eye closure. It also checks mouth opening and head direction.
 
+![The Streamlit application in still-image mode, ready to receive a test image](docs/driver.png)
+
+The screenshot shows the app before a photo is supplied. Use the commands below to produce a detector dashboard on your own device.
+
 ## Run on macOS
 
 Use Python 3.10 or 3.11 in a clean environment. Clone this repository including its existing 68-point landmark predictor. If you already have that file, you can also point the LANDMARK_MODEL environment variable at it.
