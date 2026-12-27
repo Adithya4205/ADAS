@@ -1,0 +1,66 @@
+name: Save the verified application screenshot
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/screenshot.yml']
+permissions:
+  contents: read
+jobs:
+  camera_free:
+    runs-on: ubuntu-latest
+    if: github.event.before == 'eac454e00e9f0e148ccb20529df20eaf8ed03692'
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install -r requirements.txt playwright
+          python -m playwright install chromium
+          python -m streamlit run drowsy.py --server.headless true --browser.gatherUsageStats false --server.address 127.0.0.1 &
+          curl -fsSL --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:8501/ >/dev/null
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as engine:
+              browser=engine.chromium.launch()
+              page=browser.new_page(viewport={"width":1280,"height":760})
+              page.goto("http://127.0.0.1:8501/")
+              page.get_by_text("Choose a test photograph",exact=False).first.wait_for()
+              page.screenshot(path="driver.png",animations="disabled")
+              browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-app
+          path: driver.png
+          retention-days: 7
+  save:
+    if: github.event.before == 'eac454e00e9f0e148ccb20529df20eaf8ed03692'
+    needs: camera_free
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docs
+      - uses: actions/download-artifact@v4
+        with:
+          name: driver-app
+          path: /tmp/demo-output
+      - name: Save this demo image to the repository
+        run: |
+          file /tmp/demo-output/driver.png | grep 'PNG image data'
+          mkdir -p docs
+          cp /tmp/demo-output/driver.png docs/driver.png
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/driver.png
+          git commit -m "Add screenshot of the running app"
+          git push origin HEAD:main
