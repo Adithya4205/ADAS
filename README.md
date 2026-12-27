@@ -2,9 +2,10 @@
 
 A local driver-monitoring prototype built with Python, OpenCV, dlib and Streamlit. It tracks facial landmarks across frames to distinguish a brief blink from sustained eye closure. It also checks mouth opening and head direction.
 
-![The Streamlit application in still-image mode, ready to receive a test image](docs/driver.png)
+<img width="1470" height="835" alt="detection" src="https://github.com/user-attachments/assets/7c125479-fc03-499b-96ed-9b06cd8dd76d" />
 
-The screenshot shows the app before a photo is supplied. Use the commands below to produce a detector dashboard on your own device.
+
+The screenshot shows the interface of the dashboard for the driver face detection.When you press the start detection system it open camera and detects you face.
 
 ## Run on macOS
 
