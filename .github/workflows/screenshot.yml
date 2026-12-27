@@ -8,7 +8,7 @@ permissions:
 jobs:
   camera_free:
     runs-on: ubuntu-latest
-    if: github.event.before == 'eac454e00e9f0e148ccb20529df20eaf8ed03692'
+    if: github.event.before == '87f6d6b590dbdecbed5721d2e5518bee25cfb70a'
     timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
           path: driver.png
           retention-days: 7
   save:
-    if: github.event.before == 'eac454e00e9f0e148ccb20529df20eaf8ed03692'
+    if: github.event.before == '87f6d6b590dbdecbed5721d2e5518bee25cfb70a'
     needs: camera_free
     runs-on: ubuntu-latest
     timeout-minutes: 4

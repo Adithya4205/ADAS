@@ -7,3 +7,5 @@ streamlit>=1.40,<2
 pygame>=2.5,<3
 gTTS>=2.5,<3
 setuptools<81
+pyarrow>=17,<21
+pandas>=2.1,<3
