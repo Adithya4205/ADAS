@@ -18,11 +18,12 @@ from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score
-import mediapipe as mp
+from pathlib import Path
 
 class HandPhoneDetector:
     """Advanced hand and phone detection using MediaPipe"""
     def __init__(self):
+        import mediapipe as mp
         # Initialize MediaPipe Hands
         self.mp_hands = mp.solutions.hands
         self.hands = self.mp_hands.Hands(
@@ -197,20 +198,26 @@ class MLDrowsinessModel:
         return False
 
 class NeuroDriveProDetector:
-    def __init__(self):
+    def __init__(self, silent=False):
+        self.silent = silent
         try:
-            pygame.mixer.init(frequency=22050, size=-16, channels=2)
+            if not silent: pygame.mixer.init(frequency=22050, size=-16, channels=2)
         except Exception as e:
             st.warning(f"Error initializing sound mixer: {e}")
 
         # Face and hand detection
         self.detector = dlib.get_frontal_face_detector()
-        self.predictor = dlib.shape_predictor("shape_predictor_68_face_landmarks.dat")
-        self.hand_phone_detector = HandPhoneDetector()
+        path = Path(os.getenv("LANDMARK_MODEL", Path(__file__).with_name("shape_predictor_68_face_landmarks.dat")))
+        if not path.exists():
+            raise FileNotFoundError("Supply shape_predictor_68_face_landmarks.dat beside drowsy.py or set LANDMARK_MODEL.")
+        self.predictor = dlib.shape_predictor(str(path))
+        self.hand_phone_detector = None
+        if os.getenv("ENABLE_HANDS") == "1":
+            self.hand_phone_detector = HandPhoneDetector()
         
         # ML Model
         self.drowsiness_model = MLDrowsinessModel()
-        self.drowsiness_model.load_model()
+        if os.getenv("LOAD_LOCAL_MODEL") == "1": self.drowsiness_model.load_model()
 
         # Thresholds
         self.EAR_THRESHOLD = 0.25
@@ -274,7 +281,7 @@ class NeuroDriveProDetector:
         self.last_face_landmarks = None
 
         # Voice alerts
-        self.voice_alerts = self.generate_voice_alerts()
+        self.voice_alerts = self.generate_voice_alerts() if not silent and os.getenv("ENABLE_VOICE") == "1" else None
 
     def generate_voice_alerts(self):
         """Generate voice alerts"""
@@ -349,7 +356,7 @@ class NeuroDriveProDetector:
         )
 
         rotation_matrix, _ = cv2.Rodrigues(rotation_vector)
-        pose_mat = cv2.hconcat((rotation_matrix, [[0], [0], [0]]))
+        pose_mat = np.column_stack((rotation_matrix, np.zeros(3)))
         _, _, _, _, _, _, euler_angles = cv2.decomposeProjectionMatrix(pose_mat)
         
         return euler_angles.flatten()[:3]
@@ -486,6 +493,7 @@ class NeuroDriveProDetector:
         elif alert_type == "phone":
             self.total_phone_events += 1
         
+        if self.silent: return
         if alert_type not in self.alarm_threads or not self.alarm_threads[alert_type].is_alive():
             self.alarm_threads[alert_type] = threading.Thread(
                 target=self.play_voice_and_alarm, args=(alert_type,), daemon=True
@@ -526,27 +534,13 @@ class NeuroDriveProDetector:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         faces = self.detector(gray)
 
-        # Header
-        cv2.putText(frame, "NEURODRIVE PRO", (frame.shape[1] - 240, 30), 
-                   cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
-        cv2.putText(frame, "Advanced AI Safety System", (frame.shape[1] - 260, 55), 
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
-
-        # FPS
-        fps = self.calculate_fps()
-        cv2.putText(frame, f"FPS: {fps:.1f}", (frame.shape[1] - 110, 80), 
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
-
-        # ML Status
-        ml_color = (0, 255, 0) if self.drowsiness_model.is_trained else (100, 100, 100)
-        cv2.putText(frame, "ML: ON" if self.drowsiness_model.is_trained else "ML: OFF", 
-                   (frame.shape[1] - 110, 105), cv2.FONT_HERSHEY_SIMPLEX, 0.5, ml_color, 1)
-
-        # CRITICAL: Phone Detection (runs every frame)
-        phone_detected, hand_positions, frame = self.hand_phone_detector.detect_phone_gesture(
-            frame, self.last_face_landmarks
-        )
-        
+        self.calculate_fps()
+        faces = sorted(faces, key=lambda f: f.area(), reverse=True)[:1]
+        phone_detected, hand_positions = False, []
+        if self.hand_phone_detector is not None:
+            phone_detected, hand_positions, frame = self.hand_phone_detector.detect_phone_gesture(
+                frame, self.last_face_landmarks
+            )
         if phone_detected:
             self.phone_counter += 1
             if self.phone_counter >= self.PHONE_CONSEC_FRAMES and not self.phone_alert:
@@ -561,6 +555,8 @@ class NeuroDriveProDetector:
         # Face detection
         if len(faces) == 0:
             self.no_face_counter += 1
+            self.eye_counter = self.yawn_counter = self.looking_away_counter = 0
+            self.last_face_landmarks = None
             if self.no_face_counter >= self.NO_FACE_CONSEC_FRAMES and not self.face_blocked_alert:
                 self.face_blocked_alert = True
                 self.start_alert_sequence("blocked")
@@ -652,74 +648,38 @@ class NeuroDriveProDetector:
             cv2.drawContours(frame, [cv2.convexHull(np.array(right_eye))], -1, (0, 255, 0), 1)
             cv2.drawContours(frame, [cv2.convexHull(np.array(mouth_landmarks))], -1, (0, 0, 255), 1)
 
-            # Display alerts
-            alert_y = 90
-            alerts = [
-                (self.phone_alert, "⚠⚠⚠ PHONE DETECTED! PUT IT DOWN NOW! ⚠⚠⚠", 
-                 "✓ No Phone", (255, 0, 255), 0.8),
-                (self.drowsy_alert, f"⚠ DROWSY! ML:{self.ml_drowsiness_confidence:.0%} ⚠", 
-                 "✓ Alert", (0, 0, 255), 0.7),
-                (self.yawn_alert, "⚠ YAWNING - TAKE BREAK! ⚠", 
-                 "✓ No Yawn", (0, 165, 255), 0.6),
-                (self.distraction_alert, "⚠ EYES ON ROAD! ⚠", 
-                 "✓ Focused", (255, 128, 0), 0.6),
-                (self.face_blocked_alert, "⚠ FACE NOT VISIBLE! ⚠", 
-                 "✓ Face OK", (0, 0, 255), 0.6)
-            ]
-            
-            for is_alert, alert_text, normal_text, color, scale in alerts:
-                text = alert_text if is_alert else normal_text
-                text_color = color if is_alert else (0, 255, 0)
-                thickness = 2 if is_alert else 1
-                cv2.putText(frame, text, (10, alert_y), 
-                           cv2.FONT_HERSHEY_SIMPLEX, scale, text_color, thickness)
-                alert_y += 35
-
-            # Fatigue score bar
             self.update_fatigue_score()
-            bar_width = 200
-            bar_height = 20
-            bar_x = frame.shape[1] - bar_width - 20
-            bar_y = 130
-            
-            cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_width, bar_y + bar_height), 
-                         (50, 50, 50), -1)
-            
-            fatigue_width = int((self.fatigue_score / 100) * bar_width)
-            if self.fatigue_score < 30:
-                bar_color = (0, 255, 0)
-            elif self.fatigue_score < 60:
-                bar_color = (0, 255, 255)
-            else:
-                bar_color = (0, 0, 255)
-                
-            cv2.rectangle(frame, (bar_x, bar_y), (bar_x + fatigue_width, bar_y + bar_height), 
-                         bar_color, -1)
-            
-            cv2.putText(frame, f"Fatigue: {self.fatigue_score}%", (bar_x, bar_y - 5), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        return self.instrument_panel(frame, bool(faces))
 
-            # Phone detection indicator
-            phone_indicator_y = bar_y + 30
-            phone_color = (0, 0, 255) if self.phone_counter > 0 else (0, 255, 0)
-            cv2.putText(frame, f"Phone: {self.phone_counter}/{self.PHONE_CONSEC_FRAMES}", 
-                       (bar_x, phone_indicator_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, phone_color, 1)
-
-            # Display metrics
-            metrics_y = frame.shape[0] - 100
-            cv2.putText(frame, f"EAR: {ear_val:.3f} (T:{self.adaptive_ear_threshold:.2f})", 
-                       (10, metrics_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            cv2.putText(frame, f"MAR: {mar_val:.3f}", (10, metrics_y + 20), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            cv2.putText(frame, f"Head Yaw: {yaw:.1f}°", (10, metrics_y + 40), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            cv2.putText(frame, f"Hands Detected: {len(hand_positions)}", 
-                       (10, metrics_y + 60), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 
-                       (0, 255, 255) if len(hand_positions) > 0 else (200, 200, 200), 1)
-            cv2.putText(frame, f"ML Drowsy: {self.ml_drowsiness_confidence:.0%}", 
-                       (10, metrics_y + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
-
-        return frame
+    def instrument_panel(self, frame, visible):
+        """Render the same dashboard for Streamlit and single-frame analysis."""
+        h, w = frame.shape[:2]
+        display = np.full((610,1080,3), (32,22,14), dtype=np.uint8)
+        scale = min(598/w, 490/h)
+        width,height = round(w*scale),round(h*scale)
+        x,y=28+(598-width)//2,90+(490-height)//2
+        display[y:y+height,x:x+width] = cv2.resize(frame,(width,height))
+        white, blue, mint, muted = (249,245,235),(253,189,86),(187,225,69),(194,170,143)
+        def label(text,x,y,size,color=white,bold=1):
+            cv2.putText(display,str(text),(x,y),cv2.FONT_HERSHEY_SIMPLEX,size,color,bold,cv2.LINE_AA)
+        label("NEURODRIVE",30,51,1.03,white,2)
+        label("PRO",277,51,1.03,blue,2)
+        label("DRIVER MONITOR",809,48,.67,muted)
+        cv2.line(display,(27,71),(1050,71),(80,55,36),1)
+        label("FACE TRACKING",650,128,.54,blue,1)
+        label("Landmarks detected" if visible else "No face visible",650,174,.98,mint if visible else blue,2)
+        metrics=[("Eye aspect ratio", f"{self.ear_history[-1]:.3f}" if visible else "--"),
+                 ("Mouth aspect ratio", f"{self.mar_history[-1]:.3f}" if visible else "--"),
+                 ("Closed-eye frames", f"{self.eye_counter} / {self.EYE_CONSEC_FRAMES}"),
+                 ("Yawn frames", f"{self.yawn_counter} / {self.YAWN_CONSEC_FRAMES}")]
+        for j,(k,v) in enumerate(metrics):
+            top=207+66*j
+            cv2.rectangle(display,(649,top),(1049,top+53),(54,37,23),-1)
+            label(k,665,top+34,.58,white);label(v,941,top+35,.66,blue,2)
+        label("ALERT STATE",650,510,.53,muted)
+        labels=[k for active,k in [(self.drowsy_alert,"Closed eyes"),(self.yawn_alert,"Yawning"),(self.distraction_alert,"Distraction"),(self.face_blocked_alert,"Face missing"),(self.phone_alert,"Hand near ear")] if active]
+        label(labels[0] if labels else "No active alert",650,555,.87,(100,150,255) if labels else mint,2)
+        return display
 
     def get_session_stats(self):
         """Return session statistics"""
@@ -795,17 +755,28 @@ def main():
     <div class="main-header">
         <h1>🚗 NEURODRIVE PRO</h1>
         <h3>Advanced AI-Powered Driver Safety System</h3>
-        <p>🤖 ML Drowsiness Detection • 📱 Phone Detection with MediaPipe • 🎯 Real-time Hand Tracking</p>
+        <p>🤖 ML Drowsiness Detection • Optional hand tracking</p>
     </div>
     """, unsafe_allow_html=True)
     
-    # Initialize detector
+    mode = st.radio("Input", ["Still image", "Live camera"], horizontal=True)
+    if mode == "Still image":
+        image = st.file_uploader("Choose a test photograph", type=["jpg","jpeg","png","webp"])
+        if image:
+            frame=cv2.imdecode(np.frombuffer(image.getvalue(),dtype=np.uint8),cv2.IMREAD_COLOR)
+            if frame is None:
+                st.error("The image could not be decoded.")
+                return
+            detector=NeuroDriveProDetector(silent=True)
+            result=detector.process_frame(frame)
+            st.image(result, channels="BGR", use_container_width=True)
+            st.caption("One frame checks landmarks only. Drowsiness requires a sequence.")
+            st.download_button("Save dashboard",cv2.imencode(".png",result)[1].tobytes(),"dashboard.png","image/png")
+        return
     if 'detector' not in st.session_state:
-        with st.spinner("🚀 Initializing NeuroDrive Pro with MediaPipe Hand Detection..."):
-            st.session_state.detector = NeuroDriveProDetector()
-    
+        st.session_state.detector = NeuroDriveProDetector()
     detector = st.session_state.detector
-    
+    st.caption("Hand-gesture tracking is " + ("enabled" if detector.hand_phone_detector else "disabled"))
     # Sidebar
     with st.sidebar:
         st.header("🎛️ Control Panel")
@@ -975,86 +946,61 @@ def main():
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_FPS, 30)
             
-        status_placeholder.success("🟢 System Active - Phone Detection ON")
+        status_placeholder.success("Camera active")
 
-        while run:
-            ret, frame = cap.read()
-            if not ret:
-                st.error("⚠️ Failed to grab frame. Check camera connection.")
-                break
+        try:
+            while run:
+                ret, frame = cap.read()
+                if not ret:
+                    st.error("⚠️ Failed to grab frame. Check camera connection.")
+                    break
             
-            frame = cv2.flip(frame, 1)
-            frame = detector.process_frame(frame)
+                frame = cv2.flip(frame, 1)
+                frame = detector.process_frame(frame)
             
-            # Display frame
-            FRAME_WINDOW.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), 
-                              channels="RGB", use_container_width=True)
+                # Display frame
+                FRAME_WINDOW.image(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), 
+                                  channels="RGB", use_container_width=True)
             
-            # Update status
-            with status_placeholder.container():
-                if detector.phone_alert:
-                    st.markdown("""
-                    <div class="critical-alert">
-                        📱 PHONE DETECTED WHILE DRIVING!<br>
-                        PUT IT DOWN IMMEDIATELY!<br>
-                        THIS IS ILLEGAL AND DEADLY!
-                    </div>
-                    """, unsafe_allow_html=True)
-                elif detector.drowsy_alert:
-                    st.error(f"🔴 DROWSINESS ALERT! ML: {detector.ml_drowsiness_confidence:.0%}")
-                elif detector.yawn_alert:
-                    st.warning("🟠 YAWNING - Take a break soon!")
-                elif detector.distraction_alert:
-                    st.warning("🟡 DISTRACTION - Eyes on road!")
-                elif detector.face_blocked_alert:
-                    st.info("🔵 Face not visible")
-                else:
-                    st.success("✅ All Systems Normal - Safe Driving")
+                # Update status
+                with status_placeholder.container():
+                    if detector.phone_alert:
+                        st.markdown("""
+                        <div class="critical-alert">
+                            📱 PHONE DETECTED WHILE DRIVING!<br>
+                            PUT IT DOWN IMMEDIATELY!<br>
+                            THIS IS ILLEGAL AND DEADLY!
+                        </div>
+                        """, unsafe_allow_html=True)
+                    elif detector.drowsy_alert:
+                        st.error(f"🔴 DROWSINESS ALERT! ML: {detector.ml_drowsiness_confidence:.0%}")
+                    elif detector.yawn_alert:
+                        st.warning("🟠 YAWNING - Take a break soon!")
+                    elif detector.distraction_alert:
+                        st.warning("🟡 DISTRACTION - Eyes on road!")
+                    elif detector.face_blocked_alert:
+                        st.info("🔵 Face not visible")
+                    else:
+                        st.success("✅ All Systems Normal - Safe Driving")
                 
-                # Fatigue indicator
-                fatigue = detector.fatigue_score
-                if fatigue < 30:
-                    st.info(f"😊 Fatigue: {fatigue}% - Excellent condition")
-                elif fatigue < 60:
-                    st.warning(f"😐 Fatigue: {fatigue}% - Moderate, stay alert")
-                else:
-                    st.error(f"😴 Fatigue: {fatigue}% - HIGH! Break needed ASAP")
+                    # Fatigue indicator
+                    fatigue = detector.fatigue_score
+                    if fatigue < 30:
+                        st.info(f"😊 Fatigue: {fatigue}% - Excellent condition")
+                    elif fatigue < 60:
+                        st.warning(f"😐 Fatigue: {fatigue}% - Moderate, stay alert")
+                    else:
+                        st.error(f"😴 Fatigue: {fatigue}% - HIGH! Break needed ASAP")
                 
-                # Phone counter indicator
-                if detector.phone_counter > 0:
-                    st.warning(f"⚠️ Phone gesture detected: {detector.phone_counter}/{detector.PHONE_CONSEC_FRAMES} frames")
-    else:
-        status_placeholder.info("🔴 System Inactive")
-        if cap is not None:
+                    # Phone counter indicator
+                    if detector.phone_counter > 0:
+                        st.warning(f"⚠️ Phone gesture detected: {detector.phone_counter}/{detector.PHONE_CONSEC_FRAMES} frames")
+        finally:
             cap.release()
-        
-        st.info("👆 Click 'Start Detection System' to begin monitoring")
-        st.markdown("""
-        ### 🚀 What to Expect:
-        - **Green boxes** around eyes & mouth when normal
-        - **Hand tracking** with skeletal overlay (MediaPipe)
-        - **Red alerts** when phone detected near face
-        - **Real-time metrics** at bottom of screen
-        - **Voice alerts** + continuous alarms
-        
-        ### 📱 Phone Detection:
-        - Detects hand-to-ear phone gestures
-        - Tracks hand position relative to face
-        - Analyzes vertical phone-holding orientation
-        - Triggers within 10 frames (~0.3 seconds)
-        """)
-
-    # Footer
-    st.markdown("---")
-    st.markdown("""
-    <div style='text-align: center; color: #666;'>
-        <p><strong>NeuroDrive Pro v4.0</strong> - Advanced AI Safety System with MediaPipe</p>
-        <p>🤖 ML Drowsiness • 📱 Real-time Phone Detection • 🖐️ Hand Tracking • 🎯 Multi-factor Analysis</p>
-        <p>⚡ Features: Gradient Boosting ML • MediaPipe Hands • Adaptive Learning • Voice + Alarm Alerts</p>
-        <p>⚠️ <strong>IMPORTANT:</strong> Phone usage while driving is ILLEGAL and increases crash risk by 400%</p>
-        <p>🚗 This is an assistive technology. Driver remains fully responsible for safe operation.</p>
-    </div>
-    """, unsafe_allow_html=True)
+            for key in list(detector.alarm_threads):
+                detector.stop_alarm(key)
+    else:
+        status_placeholder.info("Camera inactive. Tick Start Detection System to use your local camera.")
 
 if __name__ == "__main__":
     main()

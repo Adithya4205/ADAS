@@ -1,4 +1,9 @@
-mediapipe
-opencv-python
-numpy
-pygame
+numpy>=1.26,<2
+opencv-python>=4.9,<4.12
+dlib-bin>=19.24
+scipy>=1.11,<1.16
+scikit-learn>=1.4,<1.8
+streamlit>=1.40,<2
+pygame>=2.5,<3
+gTTS>=2.5,<3
+setuptools<81
